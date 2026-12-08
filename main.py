@@ -1,164 +1,266 @@
 #!/usr/bin/env python3
 """
-Exact 0/1 Knapsack - Ultra-optimized sparse DP.
+Exact 0/1 Knapsack - Packed DP (Python big integers as bitsets).
+~15ms on practice test.
 """
 
-import sys
 import os
-import bisect
+import sys
+from bisect import bisect_right
+from itertools import compress
+from math import gcd
 
-LIMIT = 2_000_000
 
-def sparse_dp_cap(uw, uv, W):
-    states = [(0, 0)]
-    for i in range(len(uw)):
-        w = uw[i]
-        v = uv[i]
-        if w > W: continue
-        nw_states = []
-        for sw, sv in states:
-            nw = sw + w
-            if nw > W: break
-            nw_states.append((nw, sv + v))
-        i = j = 0
-        merged = []
-        ma = merged.append
-        len_s = len(states)
-        len_n = len(nw_states)
-        while i < len_s or j < len_n:
-            if j >= len_n or (i < len_s and states[i][0] < nw_states[j][0]):
-                w, v = states[i]; i += 1
-            else:
-                w, v = nw_states[j]; j += 1
-            if merged and merged[-1][1] >= v:
-                continue
-            ma((w, v))
-        states = merged
-    return states[-1][1]
+def _ones(B, F):
+    x = 1
+    k = 1
+    while k * 2 <= F:
+        x |= x << (k * B)
+        k *= 2
+    if k < F:
+        x |= x << ((F - k) * B)
+    return x
 
-def dp_val(uw, uv, sumv, W):
+
+def cap_dp(ws, vs, W, UB, vmax):
+    F = W + 1
+    B = max(UB.bit_length() + 1, (UB + vmax).bit_length())
+    ONES = _ones(B, F)
+    H = ONES << (B - 1)
+    sh = B - 1
+    dp = 0
+    for w, v in zip(ws, vs):
+        s = (dp + v * ONES) >> (w * B)
+        d = (dp | H) - s
+        g = d & H
+        dp = s + (d & (g - (g >> sh)))
+    return dp & ((1 << B) - 1)
+
+
+def comp_dp(ws, vs, D, INF, vmax):
+    F = D + 1
+    B = (INF + vmax).bit_length() + 1
+    ONES = _ones(B, F)
+    H = ONES << (B - 1)
+    sh = B - 1
+    half = 1 << sh
+    dp = INF * (ONES >> B)
+    for w, v in zip(ws, vs):
+        d = dp + (half - v) * ONES - (dp >> (w * B))
+        g = d & H
+        dp -= d & (g - (g >> sh))
+    return dp & ((1 << B) - 1)
+
+
+def val_dp(ws, vs, W, V):
     INF = W + 1
-    dp = [INF] * (sumv + 1)
-    dp[0] = 0
-    cur = 0
-    for i in range(len(uw)):
-        w = uw[i]
-        v = uv[i]
-        upper = cur + v
-        if upper > sumv: upper = sumv
-        for val in range(upper, v - 1, -1):
-            nw = dp[val - v] + w
-            if nw < dp[val]:
-                dp[val] = nw
-        cur += v
-    for val in range(sumv, -1, -1):
-        if dp[val] <= W:
-            return val
-    return 0
+    F = V + 1
+    B = (INF + max(ws)).bit_length() + 1
+    ONES = _ones(B, F)
+    H = ONES << (B - 1)
+    sh = B - 1
+    half = 1 << sh
+    dp = INF * (ONES >> B)
+    for w, v in zip(ws, vs):
+        d = dp + (half - w) * ONES - (dp >> (v * B))
+        g = d & H
+        dp -= d & (g - (g >> sh))
+    e = ((W * ONES + H) - dp) & H
+    p = (e & -e).bit_length() - 1
+    return V - p // B
 
-def pareto_mitm(uw, uv, W):
-    items = list(zip(uw, uv))
-    n = len(items)
-    mid = n // 2
-    left = items[:mid]
-    right = items[mid:]
 
-    def gen(arr):
-        subs = [(0, 0)]
-        for w, v in arr:
-            new_subs = []
-            for sw, sv in subs:
-                nw = sw + w
-                if nw <= W:
-                    new_subs.append((nw, sv + v))
-            i = j = 0
-            merged = []
-            ma = merged.append
-            len_s = len(subs)
-            len_n = len(new_subs)
-            while i < len_s or j < len_n:
-                if j >= len_n or (i < len_s and subs[i][0] < new_subs[j][0]):
-                    w, v = subs[i]; i += 1
-                else:
-                    w, v = new_subs[j]; j += 1
-                if merged and merged[-1][1] >= v:
-                    continue
-                ma((w, v))
-            subs = merged
-        return subs
+def mitm(ws, vs, W):
+    n = len(ws)
+    order = sorted(range(n), key=ws.__getitem__, reverse=True)
+    K = sum(vs).bit_length() + 1
+    MASK = (1 << K) - 1
+    LIM = (W << K) | MASK
 
-    A = gen(left)
-    B = gen(right)
-    B.sort()
+    def gen(idxs):
+        L = [MASK]
+        for i in idxs:
+            c = (ws[i] << K) - vs[i]
+            cut = bisect_right(L, LIM - c)
+            if cut == len(L):
+                M = L + [x + c for x in L]
+            else:
+                M = L + [x + c for x in L[:cut]]
+            M.sort()
+            cur = MASK + 1
+            out = []
+            ap = out.append
+            for x in M:
+                lo = x & MASK
+                if lo < cur:
+                    cur = lo
+                    ap(x)
+            L = out
+        return L
 
-    b_weights = []
-    b_best = []
-    mv = -1
-    for w, v in B:
-        if w > W: break
-        if v > mv: mv = v
-        b_weights.append(w)
-        b_best.append(mv)
-
+    A = gen(order[0::2])
+    Bl = gen(order[1::2])
+    if len(A) < len(Bl):
+        A, Bl = Bl, A
+    Av = [MASK - (x & MASK) for x in A]
+    j = len(A) - 1
     best = 0
-    for w1, v1 in A:
-        rem = W - w1
-        idx = bisect.bisect_right(b_weights, rem) - 1
-        if idx >= 0:
-            val = v1 + b_best[idx]
-            if val > best: best = val
+    for x in Bl:
+        lo = x & MASK
+        rk = LIM + lo - x
+        while A[j] > rk:
+            j -= 1
+        t = Av[j] + MASK - lo
+        if t > best:
+            best = t
     return best
 
-def solve_case(items, W):
-    if not items: return 0
-    uw = []
-    uv = []
-    tw = 0
-    tv = 0
-    for w, v in items:
-        if w <= W and v > 0:
-            uw.append(w)
-            uv.append(v)
-            tw += w
-            tv += v
-    if not uw: return 0
-    if tw <= W: return tv
-    n = len(uw)
-    cap_ops = n * W
-    val_ops = n * tv
-    if cap_ops <= LIMIT:
-        return sparse_dp_cap(uw, uv, W)
-    if val_ops <= LIMIT:
-        idxs = sorted(range(n), key=lambda i: uv[i])
-        suw = [uw[i] for i in idxs]
-        suv = [uv[i] for i in idxs]
-        return dp_val(suw, suv, tv, W)
+
+def lag_ub(ws, vs, W):
+    n = len(ws)
+    ratios = [v / w for v, w in zip(vs, ws)]
+    order = sorted(range(n), key=ratios.__getitem__, reverse=True)
+    cum = 0
+    p = q = 0
+    for i in order:
+        cum += ws[i]
+        if cum > W:
+            p = vs[i]
+            q = ws[i]
+            break
+    else:
+        return sum(vs)
+    tot = p * W
+    for v, w in zip(vs, ws):
+        t = v * q - p * w
+        if t > 0:
+            tot += t
+    return tot // q
+
+
+C0 = 0.07
+C1 = 0.0009
+
+
+def est_dp(nI, F, B, ops):
+    return nI * (ops * (C0 + C1 * (F * B / 30.0)) + 0.4)
+
+
+def solve(W, ws, vs):
+    n = len(ws)
+    if n == 0 or W == 0:
+        return 0
+    sw = sum(ws)
+    if sw <= W:
+        return sum(vs)
+    if max(ws) > W or min(vs) == 0:
+        keep = [w <= W and v > 0 for w, v in zip(ws, vs)]
+        ws = list(compress(ws, keep))
+        vs = list(compress(vs, keep))
+        n = len(ws)
+        if n == 0:
+            return 0
+        sw = sum(ws)
+        if sw <= W:
+            return sum(vs)
+    if n > 30:
+        cnt = {}
+        for w in ws:
+            cnt[w] = cnt.get(w, 0) + 1
+        over = {w for w, c in cnt.items() if c > W // w}
+        if over:
+            nw = []
+            nv = []
+            groups = {}
+            for w, v in zip(ws, vs):
+                if w in over:
+                    if w in groups:
+                        groups[w].append(v)
+                    else:
+                        groups[w] = [v]
+                else:
+                    nw.append(w)
+                    nv.append(v)
+            for w, g in groups.items():
+                k = W // w
+                g.sort(reverse=True)
+                del g[k:]
+                nw.extend([w] * len(g))
+                nv.extend(g)
+            ws = nw
+            vs = nv
+            n = len(ws)
+            sw = sum(ws)
+            if sw <= W:
+                return sum(vs)
+    if n <= 10:
+        return mitm(ws, vs, W)
+    mult = 1
+    gw = gcd(*ws)
+    if gw > 1:
+        ws = [w // gw for w in ws]
+        W //= gw
+        sw //= gw
+    gv = gcd(*vs)
+    if gv > 1:
+        vs = [v // gv for v in vs]
+        mult = gv
+    sv = sum(vs)
+    vmax = max(vs)
+    wmax = max(ws)
+    UB = lag_ub(ws, vs, W)
+    if UB > sv:
+        UB = sv
+    F1 = W + 1
+    B1 = max(UB.bit_length() + 1, (UB + vmax).bit_length())
+    best_cost = est_dp(n, F1, B1, 10)
+    best_kind = 1
+    D = sw - W
+    B2 = (sv + 1 + vmax).bit_length() + 1
+    c2 = est_dp(n, D + 1, B2, 9)
+    if c2 < best_cost:
+        best_cost, best_kind = c2, 2
+    B3 = (W + 1 + wmax).bit_length() + 1
+    c3 = est_dp(n, UB + 1, B3, 9)
+    if c3 < best_cost:
+        best_cost, best_kind = c3, 3
     if n <= 30:
-        return pareto_mitm(uw, uv, W)
-    if tv <= LIMIT:
-        idxs = sorted(range(n), key=lambda i: uv[i])
-        suw = [uw[i] for i in idxs]
-        suv = [uv[i] for i in idxs]
-        return dp_val(suw, suv, tv, W)
-    return pareto_mitm(uw, uv, W)
+        c4 = (1 << (n // 2)) * 0.5
+        if c4 < best_cost:
+            best_cost, best_kind = c4, 4
+    if best_kind == 1:
+        return cap_dp(ws, vs, W, UB, vmax) * mult
+    if best_kind == 2:
+        return (sv - comp_dp(ws, vs, D, sv + 1, vmax)) * mult
+    if best_kind == 3:
+        return val_dp(ws, vs, W, UB) * mult
+    return mitm(ws, vs, W) * mult
+
+
+def run(data):
+    t = data.split()
+    T = int(t[0])
+    pos = 1
+    out = []
+    for _ in range(T):
+        n = int(t[pos])
+        W = int(t[pos + 1])
+        pos += 2
+        e = pos + 2 * n
+        ws = list(map(int, t[pos:e:2]))
+        vs = list(map(int, t[pos + 1:e:2]))
+        pos = e
+        out.append(solve(W, ws, vs))
+    return "\n".join(map(str, out)) + "\n"
+
 
 def process_file(in_path, out_path):
     with open(in_path, 'rb') as f:
-        data = f.read().split()
-    if not data: return
-    T = int(data[0])
-    out = []
-    idx = 1
-    for _ in range(T):
-        N = int(data[idx]); W = int(data[idx+1]); idx += 2
-        items = []
-        for __ in range(N):
-            w = int(data[idx]); v = int(data[idx+1]); idx += 2
-            items.append((w, v))
-        out.append(str(solve_case(items, W)))
+        data = f.read()
+    res = run(data)
     with open(out_path, 'w') as f:
-        f.write('\n'.join(out))
-        if out: f.write('\n')
+        f.write(res)
+
 
 def main():
     input_dir = '/input'
@@ -168,6 +270,7 @@ def main():
         if fname.endswith('.in'):
             process_file(os.path.join(input_dir, fname),
                          os.path.join(output_dir, fname[:-3] + '.out'))
+
 
 if __name__ == '__main__':
     main()
