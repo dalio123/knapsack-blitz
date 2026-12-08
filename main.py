@@ -1,88 +1,112 @@
 #!/usr/bin/env python3
 """
-Exact 0/1 Knapsack Solver - Ultra-optimized with sparse DP for capacity.
+Exact 0/1 Knapsack - Ultra-optimized sparse DP.
 """
 
 import sys
 import os
 import bisect
 
-def dp_cap(uw, uv, W):
-    # Sparse DP: maintain list of (weight, value) pairs, non-dominated
+LIMIT = 2_000_000
+
+def sparse_dp_cap(uw, uv, W):
     states = [(0, 0)]
-    for w, v in zip(uw, uv):
+    for i in range(len(uw)):
+        w = uw[i]
+        v = uv[i]
         if w > W: continue
-        new_states = []
+        nw_states = []
         for sw, sv in states:
             nw = sw + w
             if nw > W: break
-            new_states.append((nw, sv + v))
-        # Merge states and new_states, keep non-dominated (value strictly increasing)
+            nw_states.append((nw, sv + v))
         i = j = 0
         merged = []
-        while i < len(states) or j < len(new_states):
-            if j >= len(new_states) or (i < len(states) and states[i][0] < new_states[j][0]):
+        ma = merged.append
+        len_s = len(states)
+        len_n = len(nw_states)
+        while i < len_s or j < len_n:
+            if j >= len_n or (i < len_s and states[i][0] < nw_states[j][0]):
                 w, v = states[i]; i += 1
             else:
-                w, v = new_states[j]; j += 1
+                w, v = nw_states[j]; j += 1
             if merged and merged[-1][1] >= v:
                 continue
-            merged.append((w, v))
+            ma((w, v))
         states = merged
-    return max(v for _, v in states)
+    return states[-1][1]
 
-def dp_val(uw, uv, max_val, W):
-    INF = 10**19
-    dp = [INF] * (max_val + 1)
+def dp_val(uw, uv, sumv, W):
+    INF = W + 1
+    dp = [INF] * (sumv + 1)
     dp[0] = 0
-    for w, v in zip(uw, uv):
-        for val in range(max_val, v - 1, -1):
-            nv = dp[val - v] + w
-            if nv < dp[val]:
-                dp[val] = nv
-    for val in range(max_val, -1, -1):
+    cur = 0
+    for i in range(len(uw)):
+        w = uw[i]
+        v = uv[i]
+        upper = cur + v
+        if upper > sumv: upper = sumv
+        for val in range(upper, v - 1, -1):
+            nw = dp[val - v] + w
+            if nw < dp[val]:
+                dp[val] = nw
+        cur += v
+    for val in range(sumv, -1, -1):
         if dp[val] <= W:
             return val
     return 0
 
-def mitm(uw, uv, W):
+def pareto_mitm(uw, uv, W):
     items = list(zip(uw, uv))
     n = len(items)
-    half = n // 2
-    lw = [0]
-    lv = [0]
-    for w, v in items[:half]:
-        sz = len(lw)
-        for i in range(sz):
-            lw.append(lw[i] + w)
-            lv.append(lv[i] + v)
+    mid = n // 2
+    left = items[:mid]
+    right = items[mid:]
 
-    rw = [0]
-    rv = [0]
-    for w, v in items[half:]:
-        sz = len(rw)
-        for i in range(sz):
-            rw.append(rw[i] + w)
-            rv.append(rv[i] + v)
+    def gen(arr):
+        subs = [(0, 0)]
+        for w, v in arr:
+            new_subs = []
+            for sw, sv in subs:
+                nw = sw + w
+                if nw <= W:
+                    new_subs.append((nw, sv + v))
+            i = j = 0
+            merged = []
+            ma = merged.append
+            len_s = len(subs)
+            len_n = len(new_subs)
+            while i < len_s or j < len_n:
+                if j >= len_n or (i < len_s and subs[i][0] < new_subs[j][0]):
+                    w, v = subs[i]; i += 1
+                else:
+                    w, v = new_subs[j]; j += 1
+                if merged and merged[-1][1] >= v:
+                    continue
+                ma((w, v))
+            subs = merged
+        return subs
 
-    pairs = list(zip(rw, rv))
-    pairs.sort()
-    rw = [p[0] for p in pairs]
-    rv = [p[1] for p in pairs]
+    A = gen(left)
+    B = gen(right)
+    B.sort()
 
+    b_weights = []
+    b_best = []
     mv = -1
-    for i, v in enumerate(rv):
+    for w, v in B:
+        if w > W: break
         if v > mv: mv = v
-        rv[i] = mv
+        b_weights.append(w)
+        b_best.append(mv)
 
     best = 0
-    br = bisect.bisect_right
-    for i in range(len(lw)):
-        if lw[i] > W: continue
-        idx = br(rw, W - lw[i]) - 1
+    for w1, v1 in A:
+        rem = W - w1
+        idx = bisect.bisect_right(b_weights, rem) - 1
         if idx >= 0:
-            total = lv[i] + rv[idx]
-            if total > best: best = total
+            val = v1 + b_best[idx]
+            if val > best: best = val
     return best
 
 def solve_case(items, W):
@@ -92,23 +116,31 @@ def solve_case(items, W):
     tw = 0
     tv = 0
     for w, v in items:
-        if w <= W:
+        if w <= W and v > 0:
             uw.append(w)
             uv.append(v)
             tw += w
             tv += v
-    n = len(uw)
-    if n == 0: return 0
+    if not uw: return 0
     if tw <= W: return tv
-    if n * W <= 2_000_000:
-        return dp_cap(uw, uv, W)
-    if n * tv <= 2_000_000:
-        return dp_val(uw, uv, tv, W)
+    n = len(uw)
+    cap_ops = n * W
+    val_ops = n * tv
+    if cap_ops <= LIMIT:
+        return sparse_dp_cap(uw, uv, W)
+    if val_ops <= LIMIT:
+        idxs = sorted(range(n), key=lambda i: uv[i])
+        suw = [uw[i] for i in idxs]
+        suv = [uv[i] for i in idxs]
+        return dp_val(suw, suv, tv, W)
     if n <= 30:
-        return mitm(uw, uv, W)
-    if tv <= 2_000_000:
-        return dp_val(uw, uv, tv, W)
-    return mitm(uw, uv, W)
+        return pareto_mitm(uw, uv, W)
+    if tv <= LIMIT:
+        idxs = sorted(range(n), key=lambda i: uv[i])
+        suw = [uw[i] for i in idxs]
+        suv = [uv[i] for i in idxs]
+        return dp_val(suw, suv, tv, W)
+    return pareto_mitm(uw, uv, W)
 
 def process_file(in_path, out_path):
     with open(in_path, 'rb') as f:
@@ -116,7 +148,6 @@ def process_file(in_path, out_path):
     if not data: return
     T = int(data[0])
     out = []
-    append = out.append
     idx = 1
     for _ in range(T):
         N = int(data[idx]); W = int(data[idx+1]); idx += 2
@@ -124,7 +155,7 @@ def process_file(in_path, out_path):
         for __ in range(N):
             w = int(data[idx]); v = int(data[idx+1]); idx += 2
             items.append((w, v))
-        append(str(solve_case(items, W)))
+        out.append(str(solve_case(items, W)))
     with open(out_path, 'w') as f:
         f.write('\n'.join(out))
         if out: f.write('\n')
